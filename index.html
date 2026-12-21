@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>πai — Chess AI · designed by Lee Seong Jun</title>
+<style>
+:root{--bg:#f5f3ee;--fg:#1c1c1c;--card:#fff;--l:#eeeed2;--d:#769656;--hl:#f6f669;--mut:#666}
+@media(prefers-color-scheme:dark){:root{--bg:#161512;--fg:#eee;--card:#262421;--l:#b9b9a0;--d:#5a7a44;--hl:#c8c84a;--mut:#aaa}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh}
+header,footer{text-align:center;padding:14px}
+h1{margin:0;font-size:2.4rem}h1 span{color:var(--d)}
+.by{color:var(--mut);margin:4px 0 0}
+main{display:flex;flex-wrap:wrap;gap:20px;justify-content:center;padding:10px;flex:1}
+[hidden]{display:none!important}
+#st{font-size:.85rem;font-weight:600;padding:6px 12px;background:var(--card);text-align:center;width:100%}
+#board{display:grid;grid-template:repeat(8,minmax(0,1fr))/repeat(8,minmax(0,1fr));width:min(92vw,520px);height:min(92vw,520px);border-radius:6px;overflow:hidden;flex:none}
+.sq{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;font-size:min(8vw,46px);cursor:pointer;user-select:none;line-height:1}
+.l{background:var(--l)}.d{background:var(--d)}.sel{background:var(--hl)!important}
+.tg{box-shadow:inset 0 0 0 4px rgba(0,0,0,.28)}
+.w{color:#fff;text-shadow:0 0 3px #000,0 0 2px #000}.b{color:#111}
+aside{background:var(--card);padding:16px;border-radius:10px;width:min(92vw,300px);align-self:flex-start}
+button,select{font:inherit;padding:8px 12px;margin:4px 4px 4px 0;border-radius:6px;border:1px solid var(--mut);background:var(--bg);color:var(--fg);cursor:pointer}
+small{color:var(--mut);display:block;margin-top:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1><span>π</span>ai</h1>
+  <p class="by">Designed &amp; made by <b>Lee Seong Jun (이성준)</b></p>
+</header>
+<div id="st"></div>
+<main>
+  <div id="board"></div>
+  <aside>
+    <div id="setup">
+      <b>새 게임</b><br>
+      <label>난이도 <select id="lv"><option value="1">쉬움</option><option value="2">보통</option><option value="3" selected>어려움</option></select></label><br>
+      <button onclick="newGame('w')">백으로 시작</button><button onclick="newGame('b')">흑으로 시작</button>
+    </div>
+    <div id="ingame" hidden>
+      <button onclick="undo()">무르기</button><button onclick="quit()">그만두기</button>
+    </div>
+    <label style="display:block;margin-top:8px"><input type="checkbox" id="consent"> 대국 기록을 πai 학습에 기부 (익명)</label>
+    <small>πai v0.1 · 체스 원칙(중앙 장악·전개·킹 안전·폰 구조·열린 파일·엔드게임 킹 활성화)을 평가 함수에 내장한 탐색 엔진입니다.</small>
+  </aside>
+</main>
+<footer class="by">© πai — designed by Lee Seong Jun · made by Lee Seong Jun</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+// ===== 설정: 대국 기록을 받을 서버 주소(예: Cloudflare Worker). 비워두면 전송하지 않습니다. =====
+const ENDPOINT = '';
+
+const V={p:100,n:320,b:330,r:500,q:900,k:0};
+const U={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const $=id=>document.getElementById(id);
+let G=new Chess(),human='w',sel=null,targets=[],thinking=false,sent=false,playing=false;
+
+// ===== 체스 지식 평가 함수 (가이드 문서의 원칙을 점수로 인코딩) =====
+function evaluate(g){
+  const b=g.board();let mat=0;
+  const pw={w:Array(8).fill(0),b:Array(8).fill(0)},und={w:0,b:0};
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=b[r][c];if(!p)continue;
+    const rr=p.color=='w'?7-r:r;
+    if(p.type=='p')pw[p.color][c]++;
+    else if(p.type!='k')mat+=V[p.type];
+    if((p.type=='n'||p.type=='b')&&rr==0)und[p.color]++;}
+  const end=mat<2600;let s=0;
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=b[r][c];if(!p)continue;
+    const me=p.color,op=me=='w'?'b':'w',sg=me=='w'?1:-1,rr=me=='w'?7-r:r;
+    const ce=7-Math.abs(c-3.5)*2/1-0; // 중앙 근접도(0~7 근사)
+    const cen=(3.5-Math.abs(c-3.5))+(3.5-Math.abs(r-3.5));
+    let v=V[p.type];
+    if(p.type=='p'){
+      v+=cen*4+rr*(end?12:5);
+      if(pw[me][c]>1)v-=15;                                   // 더블 폰
+      if(!(pw[me][c-1]||0)&&!(pw[me][c+1]||0))v-=12;          // 고립 폰
+      if(!pw[op][c]&&!(pw[op][c-1]||0)&&!(pw[op][c+1]||0))v+=15+rr*6; // 통과 폰
+    }else if(p.type=='n'){
+      v+=cen*8+(rr>0?10:-10);                                  // 중앙·전개
+      if(rr>=3&&rr<=5){const pr=me=='w'?r+1:r-1,q1=b[pr]&&b[pr][c-1],q2=b[pr]&&b[pr][c+1];
+        if((q1&&q1.type=='p'&&q1.color==me)||(q2&&q2.type=='p'&&q2.color==me))v+=15;} // 아웃포스트
+    }else if(p.type=='b'){v+=cen*4+(rr>0?10:-10);}
+    else if(p.type=='r'){
+      if(!pw[me][c]&&!pw[op][c])v+=20;else if(!pw[me][c])v+=10; // 열린/반열린 파일
+      if(rr==6)v+=20;                                          // 7번째 랭크
+    }else if(p.type=='q'){
+      if(!end&&rr>0&&und[me]>=2)v-=30;                         // 퀸 조기 출동 페널티
+    }else if(p.type=='k'){
+      if(end)v+=cen*10;                                        // 엔드게임 킹 활성화
+      else{
+        if(rr==0&&(c==6||c==2))v+=30;else if(rr>0)v-=30;       // 캐슬링/킹 안전
+        const fr=me=='w'?r-1:r+1;
+        for(let dc=-1;dc<=1;dc++){const q=b[fr]&&b[fr][c+dc];if(q&&q.type=='p'&&q.color==me)v+=10;} // 폰 방패
+      }
+    }
+    s+=sg*v;
+  }
+  return s;
+}
+
+function mscore(m){return (m.captured?V[m.captured]*10-V[m.piece]:0)+(m.promotion?800:0);}
+function mv(g,m){return g.move({from:m.from,to:m.to,promotion:m.promotion});}
+function nega(g,d,a,b,ply){
+  const ms=g.moves({verbose:true});
+  if(!ms.length)return g.in_check()?-99999+ply:0;
+  if(g.in_draw())return 0;
+  if(d==0)return (g.turn()=='w'?1:-1)*evaluate(g);
+  ms.sort((x,y)=>mscore(y)-mscore(x));
+  let best=-Infinity;
+  for(const m of ms){mv(g,m);const v=-nega(g,d-1,-b,-a,ply+1);g.undo();
+    if(v>best)best=v;if(best>a)a=best;if(a>=b)break;}
+  return best;
+}
+function aiMove(){
+  thinking=true;$('st').textContent='πai가 생각 중…';
+  setTimeout(()=>{
+    const d=+$('lv').value,ms=G.moves({verbose:true});ms.sort((x,y)=>mscore(y)-mscore(x));
+    let best=ms[0],bv=-Infinity;
+    for(const m of ms){mv(G,m);const v=-nega(G,d-1,-Infinity,-(bv-4),1)+Math.random()*3;G.undo();
+      if(v>bv){bv=v;best=m;}}
+    mv(G,best);thinking=false;draw();after();
+  },40);
+}
+
+// ===== UI =====
+function draw(){
+  const el=$('board');el.innerHTML='';const bd=G.board();
+  for(let i=0;i<8;i++)for(let j=0;j<8;j++){
+    const r=human=='w'?i:7-i,c=human=='w'?j:7-j,p=bd[r][c],sq='abcdefgh'[c]+(8-r);
+    const d=document.createElement('div');
+    d.className='sq '+((r+c)%2?'d':'l')+(sq==sel?' sel':'')+(targets.includes(sq)?' tg':'')+(p?' '+p.color:'');
+    d.textContent=p?U[p.type]:'';d.onclick=()=>click(sq);el.appendChild(d);
+  }
+}
+function click(sq){
+  if(!playing||thinking||G.game_over()||G.turn()!=human)return;
+  if(sel&&G.moves({verbose:true}).some(x=>x.from==sel&&x.to==sq)){
+    G.move({from:sel,to:sq,promotion:'q'});sel=null;targets=[];draw();after();return;}
+  const p=G.get(sq);
+  if(p&&p.color==human){sel=sq;targets=G.moves({square:sq,verbose:true}).map(x=>x.to);}else{sel=null;targets=[];}
+  draw();
+}
+function after(){
+  if(G.game_over()){
+    let t='무승부';if(G.in_checkmate())t=(G.turn()==human?'πai':'당신')+'의 승리 (체크메이트)';
+    $('st').textContent='게임 종료: '+t;playing=false;show(false);submit(t);return;}
+  if(G.turn()!=human)aiMove();
+  else $('st').textContent=(G.in_check()?'체크! ':'')+'당신의 차례입니다';
+}
+function show(g){$('setup').hidden=g;$('ingame').hidden=!g;}
+function quit(){if(thinking)return;playing=false;show(false);$('st').textContent='게임을 그만두었습니다. 새 게임을 시작하세요';}
+function newGame(c){G=new Chess();human=c;playing=true;show(true);sel=null;targets=[];sent=false;thinking=false;draw();after();}
+function undo(){if(!playing||thinking)return;G.undo();G.undo();sel=null;targets=[];draw();after();}
+function submit(result){
+  if(sent||!ENDPOINT||!$('consent').checked)return;sent=true;
+  try{fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({pgn:G.pgn(),result,human,engine:'pi-ai-v0.1'})}).catch(()=>{});}catch(e){}
+}
+show(false);draw();$('st').textContent='난이도와 색을 골라 게임을 시작하세요';
+</script>
+</body>
+</html>

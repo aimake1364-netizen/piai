@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+models/best.pt
+*.pgn
+.ipynb_checkpoints/
